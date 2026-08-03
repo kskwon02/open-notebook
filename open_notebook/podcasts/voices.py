@@ -29,6 +29,7 @@ allowed through.
 """
 
 import asyncio
+import hashlib
 from typing import Dict, NamedTuple, Optional, Set, Tuple
 
 from loguru import logger
@@ -108,6 +109,18 @@ async def get_known_voice_ids(
     return voice_ids or None
 
 
+def config_fingerprint(config: Optional[dict]) -> str:
+    """Digest the credential config so two endpoints never share a catalogue.
+
+    Hashed rather than stored verbatim: the config carries API keys, and this
+    value ends up in cache keys that can surface in reprs and tracebacks.
+    """
+    if not config:
+        return ""
+    items = sorted((str(key), repr(value)) for key, value in config.items())
+    return hashlib.sha256(repr(items).encode()).hexdigest()[:16]
+
+
 class VoiceCatalogueCache:
     """Memoizes catalogues for one validation pass.
 
@@ -117,17 +130,24 @@ class VoiceCatalogueCache:
     catalogues per mismatch. Without this, a 4-speaker ElevenLabs profile made
     the same request four times before generation could start.
 
+    The key includes the credential config, not just provider and model name:
+    speakers can override `voice_model` individually, and two Model records
+    sharing a provider and model name may still point at different endpoints or
+    accounts (`base_url`, `endpoint_tts`, a second API key). An ElevenLabs voice
+    library is per-account, so reusing one account's catalogue for another would
+    validate a speaker against voices it cannot use.
+
     Deliberately per-pass rather than process-wide: a fetched catalogue reflects
     the credentials in use, and a run should see voices added since the last one.
     """
 
     def __init__(self) -> None:
-        self._catalogues: Dict[Tuple[str, Optional[str]], Optional[Set[str]]] = {}
+        self._catalogues: Dict[Tuple[str, Optional[str], str], Optional[Set[str]]] = {}
 
     async def get(
         self, provider: str, model_name: Optional[str] = None, config: Optional[dict] = None
     ) -> Optional[Set[str]]:
-        key = (provider, model_name)
+        key = (provider, model_name, config_fingerprint(config))
         if key not in self._catalogues:
             self._catalogues[key] = await get_known_voice_ids(
                 provider, model_name, config

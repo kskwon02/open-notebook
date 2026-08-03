@@ -22,6 +22,7 @@ import pytest
 
 from open_notebook.podcasts.models import SpeakerProfile
 from open_notebook.podcasts.voices import (
+    VoiceCatalogueCache,
     find_voice_mismatch,
     format_voice_list,
     get_known_voice_ids,
@@ -72,6 +73,34 @@ class TestVoiceCatalogue:
     @pytest.mark.asyncio
     async def test_valid_voice_reports_no_mismatch(self):
         assert await find_voice_mismatch(*GEMINI_TTS, "Kore") is None
+
+    @pytest.mark.asyncio
+    async def test_cache_keeps_endpoints_apart(self):
+        """Two Model records can share a provider and model name while pointing
+        at different accounts or endpoints (a second API key, another
+        `base_url`/`endpoint_tts`). An ElevenLabs voice library is per-account,
+        so sharing one catalogue across them validates a speaker against voices
+        it cannot use."""
+
+        async def per_account(provider, model_name=None, config=None):
+            return {"voice-" + (config or {}).get("api_key", "none")}
+
+        cache = VoiceCatalogueCache()
+        with patch("open_notebook.podcasts.voices.get_known_voice_ids", per_account):
+            account_a = await cache.get(
+                "elevenlabs", "eleven_turbo_v2", {"api_key": "acct-a"}
+            )
+            account_b = await cache.get(
+                "elevenlabs", "eleven_turbo_v2", {"api_key": "acct-b"}
+            )
+            repeat_a = await cache.get(
+                "elevenlabs", "eleven_turbo_v2", {"api_key": "acct-a"}
+            )
+
+        assert account_a == {"voice-acct-a"}
+        assert account_b == {"voice-acct-b"}
+        # Same config still hits the memo rather than the provider.
+        assert repeat_a is account_a
 
     def test_voice_list_is_capped(self):
         formatted = format_voice_list({f"v{i:02d}" for i in range(30)}, limit=3)
@@ -165,6 +194,46 @@ class TestValidateVoices:
                 await profile.validate_voices()
 
         assert catalogue.await_count == 1
+
+    @pytest.mark.asyncio
+    async def test_speakers_on_different_accounts_are_checked_separately(self):
+        """Two speakers overriding voice_model to the same provider and model
+        name but different credentials must each be checked against their own
+        account's voices - not the first one's."""
+        profile = make_profile(
+            [
+                {
+                    "name": "A",
+                    "voice_id": "voice-acct-a",
+                    "voice_model": "model:account_a",
+                },
+                {
+                    "name": "B",
+                    "voice_id": "voice-acct-b",
+                    "voice_model": "model:account_b",
+                },
+            ]
+        )
+        configs = {
+            "model:account_a": ("elevenlabs", "eleven_turbo_v2", {"api_key": "acct-a"}),
+            "model:account_b": ("elevenlabs", "eleven_turbo_v2", {"api_key": "acct-b"}),
+        }
+
+        async def per_account(provider, model_name=None, config=None):
+            return {"voice-" + (config or {}).get("api_key", "none")}
+
+        with patch(
+            "open_notebook.podcasts.models._resolve_model_config",
+            AsyncMock(side_effect=lambda model_id: configs[model_id]),
+        ):
+            with patch(
+                "open_notebook.podcasts.voices.get_known_voice_ids", per_account
+            ):
+                with patch("open_notebook.podcasts.models.logger") as mock_logger:
+                    await profile.validate_voices()
+
+        # Both voices are valid for their own account: nothing to warn about.
+        mock_logger.warning.assert_not_called()
 
     @pytest.mark.asyncio
     async def test_attribution_catalogues_are_not_re_enumerated_per_speaker(self):
