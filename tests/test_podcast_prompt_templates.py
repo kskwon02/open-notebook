@@ -18,6 +18,7 @@ Variable names follow podcast_creator.nodes, which renders these templates.
 Note the outline template receives `speakers` but NOT `speaker_names`.
 """
 
+import json
 import re
 from pathlib import Path
 
@@ -40,6 +41,9 @@ SPEAKERS = [
 ]
 
 # Strings that must never reach the model: each one is copyable as content.
+# Angle-bracket descriptions count too - a model that copies
+# "<the complete words this speaker says out loud>" into a dialogue value sends
+# that straight to the TTS engine, and the templates' own rules ban placeholders.
 COPYABLE_SKELETONS = (
     "[Actual Speaker Name]",
     "[Speaker's dialogue based on their personality and expertise]",
@@ -47,6 +51,11 @@ COPYABLE_SKELETONS = (
     "[Description of the segment content]",
     '{"transcript": [...]}',
     '{"segments": [...]}',
+    "<the complete words this speaker says out loud, written out in full>",
+    "<the real title of this segment>",
+    "<the real title of the next segment>",
+    "<what is discussed in this segment, including the key points and questions to cover>",
+    "<what is discussed in that segment, including the key points and questions to cover>",
 )
 
 
@@ -85,6 +94,59 @@ def render_outline(**overrides) -> str:
     }
     data.update(overrides)
     return render("outline", **data)
+
+
+def example_object(rendered: str, root_key: str) -> dict:
+    """Parse the JSON example the prompt shows the model.
+
+    The example is the contract the model imitates, so it has to be valid JSON
+    in its own right - a speaker name carrying a quote or a backslash would
+    otherwise hand the model a broken example to copy.
+    """
+    prefix = '{"' + root_key + '":'
+    for line in rendered.splitlines():
+        if line.startswith(prefix):
+            return json.loads(line)
+    raise AssertionError(f"no {root_key} example found in the rendered prompt")
+
+
+class TestExampleIsValidAndComplete:
+    """Whatever the model copies from the example must be usable output."""
+
+    def test_transcript_example_parses_and_names_the_speakers(self):
+        example = example_object(render_transcript(), "transcript")
+        assert [entry["speaker"] for entry in example["transcript"]] == [
+            "Marcus Thompson",
+            "Elena Vasquez",
+        ]
+
+    def test_transcript_example_survives_json_special_characters(self):
+        r"""A name like Dr. "Alex" Chen\ must be escaped, not interpolated raw."""
+        speakers = [
+            {"name": 'Dr. "Alex" Chen\\', "backstory": "b", "personality": "p"},
+            {"name": "Jamie\tRodriguez", "backstory": "b", "personality": "p"},
+        ]
+        example = example_object(render_transcript(speakers=speakers), "transcript")
+        assert [entry["speaker"] for entry in example["transcript"]] == [
+            'Dr. "Alex" Chen\\',
+            "Jamie\tRodriguez",
+        ]
+
+    def test_transcript_example_dialogue_is_speakable(self):
+        """Dialogue goes straight to TTS, so the example must not contain a
+        description of what to write - a copied one would be read aloud."""
+        example = example_object(render_transcript(), "transcript")
+        for entry in example["transcript"]:
+            assert "<" not in entry["dialogue"]
+            assert entry["dialogue"].endswith(".")
+
+    def test_outline_example_parses_with_valid_sizes(self):
+        example = example_object(render_outline(), "segments")
+        assert example["segments"]
+        for segment in example["segments"]:
+            assert segment["size"] in {"short", "medium", "long"}
+            assert "<" not in segment["name"]
+            assert "<" not in segment["description"]
 
 
 class TestNoCopyableSkeletons:
@@ -153,6 +215,14 @@ class TestLanguageInstruction:
         rendered = render_outline(language="Hebrew")
         assert "IMPORTANT LANGUAGE INSTRUCTION" in rendered
         assert "segment names, descriptions" in rendered
+
+    @pytest.mark.parametrize(
+        "renderer", [render_transcript, render_outline], ids=["transcript", "outline"]
+    )
+    def test_english_sample_is_flagged_as_english(self, renderer):
+        """The example is hard-coded English; say so, or it nudges the model
+        back toward English for a non-English episode."""
+        assert "in English only to show the structure" in renderer(language="Hebrew")
 
     @pytest.mark.parametrize(
         "renderer", [render_transcript, render_outline], ids=["transcript", "outline"]

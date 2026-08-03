@@ -29,7 +29,7 @@ allowed through.
 """
 
 import asyncio
-from typing import NamedTuple, Optional, Set
+from typing import Dict, NamedTuple, Optional, Set, Tuple
 
 from loguru import logger
 
@@ -108,14 +108,48 @@ async def get_known_voice_ids(
     return voice_ids or None
 
 
+class VoiceCatalogueCache:
+    """Memoizes catalogues for one validation pass.
+
+    A catalogue can't change between the speakers of a single profile, but the
+    HTTP-backed providers charge a request (up to CATALOGUE_TIMEOUT_SECONDS) for
+    every lookup, and the cross-provider attribution below enumerates five more
+    catalogues per mismatch. Without this, a 4-speaker ElevenLabs profile made
+    the same request four times before generation could start.
+
+    Deliberately per-pass rather than process-wide: a fetched catalogue reflects
+    the credentials in use, and a run should see voices added since the last one.
+    """
+
+    def __init__(self) -> None:
+        self._catalogues: Dict[Tuple[str, Optional[str]], Optional[Set[str]]] = {}
+
+    async def get(
+        self, provider: str, model_name: Optional[str] = None, config: Optional[dict] = None
+    ) -> Optional[Set[str]]:
+        key = (provider, model_name)
+        if key not in self._catalogues:
+            self._catalogues[key] = await get_known_voice_ids(
+                provider, model_name, config
+            )
+        return self._catalogues[key]
+
+
 async def find_voice_mismatch(
     provider: str,
     model_name: str,
     config: Optional[dict],
     voice_id: str,
+    cache: Optional[VoiceCatalogueCache] = None,
 ) -> Optional[VoiceMismatch]:
-    """Report a voice the model does not list, or None when it looks usable."""
-    known_voices = await get_known_voice_ids(provider, model_name, config)
+    """Report a voice the model does not list, or None when it looks usable.
+
+    Pass a shared `cache` when checking several speakers so each catalogue is
+    fetched once for the whole profile.
+    """
+    cache = cache or VoiceCatalogueCache()
+
+    known_voices = await cache.get(provider, model_name, config)
     if not known_voices:
         return None
     if voice_id.lower() in known_voices:
@@ -125,9 +159,7 @@ async def find_voice_mismatch(
     for other in STATIC_CATALOGUE_PROVIDERS:
         if other == provider:
             continue
-        other_voices = await get_known_voice_ids(
-            other, config=dict(_CATALOGUE_ONLY_CONFIG)
-        )
+        other_voices = await cache.get(other, config=dict(_CATALOGUE_ONLY_CONFIG))
         if other_voices and voice_id.lower() in other_voices:
             other_providers.add(other)
 

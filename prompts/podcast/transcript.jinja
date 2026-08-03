@@ -78,18 +78,21 @@ Follow these format requirements strictly:
 {% endif %}
 
 
-Return exactly one JSON object with a single root key "transcript" whose value is a list of entries. Each entry has exactly two keys, "speaker" and "dialogue". The line below is the SHAPE only - replace every angle-bracket description with real content:
+Return exactly one JSON object with a single root key "transcript" whose value is a list of entries. Each entry has exactly two keys, "speaker" and "dialogue". The line below shows the required structure, filled in with sample dialogue - keep the structure and write your own words for this segment:
 
 {% if speakers|length == 1 %}
-{"transcript": [{"speaker": "{{ speaker_names[0] }}", "dialogue": "<the complete words this speaker says out loud, written out in full>"}]}
+{"transcript": [{"speaker": {{ speaker_names[0]|tojson }}, "dialogue": "Let's pick up where we left off, because this is where the material really starts to come together."}]}
 {% else %}
-{"transcript": [{"speaker": "{{ speaker_names[0] }}", "dialogue": "<the complete words this speaker says out loud, written out in full>"}, {"speaker": "{{ speaker_names[1] if speaker_names|length > 1 else speaker_names[0] }}", "dialogue": "<the complete words this speaker says out loud, written out in full>"}]}
+{"transcript": [{"speaker": {{ speaker_names[0]|tojson }}, "dialogue": "Let's pick up where we left off, because this is where the material really starts to come together."}, {"speaker": {{ (speaker_names[1] if speaker_names|length > 1 else speaker_names[0])|tojson }}, "dialogue": "Agreed, and the detail I keep coming back to is the one that changes how you read everything before it."}]}
 {% endif %}
 
    - Every "speaker" value must be copied character-for-character from this list: {{ speaker_names|join(', ') }}
-   - Every "dialogue" value must be the finished words the speaker says out loud; it is sent straight to a text-to-speech engine.
-   - Never emit placeholder or elided content: no "..." or "…", no "[like this]", no "TODO", no empty strings, no trailing commas.
+   - Every "dialogue" value must be the finished words the speaker says out loud; it is sent straight to a text-to-speech engine. The sample dialogue above shows the structure only - write dialogue for this segment instead of reusing it.
+   - Never emit placeholder or elided content: no "..." or "…", no "[like this]", no "<like this>", no "TODO", no empty strings, no trailing commas.
    - Never shorten or truncate the list. Write out every entry in full.
+{% if language %}
+   - The sample dialogue above is in English only to show the structure; every "dialogue" value you write must be in {{ language }}.
+{% endif %}
 
 Formatting instructions:
 {{ format_instructions}}

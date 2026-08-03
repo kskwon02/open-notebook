@@ -111,12 +111,87 @@ class TestValidateVoices:
             await profile.validate_voices()
 
     @pytest.mark.asyncio
-    async def test_unattributable_voice_only_warns(self):
+    async def test_unattributable_voice_warns_instead_of_raising(self):
+        """`ash` is a real OpenAI voice absent from esperanto's list, so the run
+        proceeds - but it has to say so, otherwise the eventual provider error
+        arrives with nothing in the log pointing at the voice. (loguru doesn't
+        propagate to caplog, hence patching the module's logger.)"""
         profile = make_profile([{"name": "Johny Bing", "voice_id": "ash"}])
         with patch.object(
             SpeakerProfile, "resolve_tts_config", AsyncMock(return_value=GEMINI_TTS)
         ):
-            await profile.validate_voices()
+            with patch("open_notebook.podcasts.models.logger") as mock_logger:
+                await profile.validate_voices()
+
+        mock_logger.warning.assert_called_once()
+        warning = mock_logger.warning.call_args.args[0]
+        assert "Johny Bing" in warning
+        assert "'ash'" in warning
+        assert "google/gemini-3.1-flash-tts-preview" in warning
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("blank", ["", "   ", None])
+    async def test_blank_voice_fails_immediately(self, blank):
+        """A blank voice matches no catalogue and belongs to no provider, so it
+        would otherwise fall into the "can't attribute it" branch and only warn -
+        then fail during audio generation like the bug this pre-flight fixes."""
+        profile = make_profile([{"name": "Speaker", "voice_id": blank}])
+        with patch.object(
+            SpeakerProfile, "resolve_tts_config", AsyncMock(return_value=GEMINI_TTS)
+        ):
+            with pytest.raises(ValueError, match="has no voice"):
+                await profile.validate_voices()
+
+    @pytest.mark.asyncio
+    async def test_catalogue_is_fetched_once_per_profile(self):
+        """Catalogues can't change between speakers of one profile, and an
+        HTTP-backed provider charges a request (up to 10s) per lookup."""
+        profile = make_profile(
+            [
+                {"name": "A", "voice_id": "voice-a"},
+                {"name": "B", "voice_id": "voice-b"},
+                {"name": "C", "voice_id": "voice-c"},
+            ]
+        )
+        catalogue = AsyncMock(return_value={"voice-a", "voice-b", "voice-c"})
+        with patch.object(
+            SpeakerProfile,
+            "resolve_tts_config",
+            AsyncMock(return_value=("elevenlabs", "eleven_turbo_v2", {})),
+        ):
+            with patch(
+                "open_notebook.podcasts.voices.get_known_voice_ids", catalogue
+            ):
+                await profile.validate_voices()
+
+        assert catalogue.await_count == 1
+
+    @pytest.mark.asyncio
+    async def test_attribution_catalogues_are_not_re_enumerated_per_speaker(self):
+        """Attributing an unknown voice enumerates the static catalogues; two
+        speakers with the same problem must not enumerate them twice."""
+        from open_notebook.podcasts import voices as voices_module
+
+        real_lookup = voices_module.get_known_voice_ids
+        lookups = []
+
+        async def spy(provider, model_name=None, config=None):
+            lookups.append((provider, model_name))
+            return await real_lookup(provider, model_name, config)
+
+        profile = make_profile(
+            [{"name": "A", "voice_id": "ash"}, {"name": "B", "voice_id": "ash"}]
+        )
+        with patch.object(
+            SpeakerProfile, "resolve_tts_config", AsyncMock(return_value=GEMINI_TTS)
+        ):
+            with patch(
+                "open_notebook.podcasts.voices.get_known_voice_ids", spy
+            ):
+                await profile.validate_voices()
+
+        assert lookups
+        assert len(lookups) == len(set(lookups))
 
     @pytest.mark.asyncio
     async def test_unavailable_catalogue_never_blocks_generation(self):

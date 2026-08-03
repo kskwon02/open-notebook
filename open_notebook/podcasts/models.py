@@ -193,15 +193,21 @@ class SpeakerProfile(ObjectModel):
         transcript has been generated and paid for - with a provider message
         that names the wrong cause (#1238).
 
-        Only certain mismatches raise: a voice missing from the model's
-        catalogue but present in another provider's. A voice no catalogue
-        knows about is logged and allowed through, because esperanto's
-        hard-coded lists go stale (see open_notebook.podcasts.voices). Raises
-        ValueError so the podcast command treats it as permanent (no retry).
+        A blank voice always raises: no provider can speak it. Otherwise only
+        certain mismatches raise - a voice missing from the model's catalogue
+        but present in another provider's. A voice no catalogue knows about is
+        logged and allowed through, because esperanto's hard-coded lists go
+        stale (see open_notebook.podcasts.voices). Raises ValueError so the
+        podcast command treats it as permanent (no retry).
         """
-        from open_notebook.podcasts.voices import find_voice_mismatch, format_voice_list
+        from open_notebook.podcasts.voices import (
+            VoiceCatalogueCache,
+            find_voice_mismatch,
+            format_voice_list,
+        )
 
         profile_tts: Optional[Tuple[str, str, dict]] = None
+        cache = VoiceCatalogueCache()
         for speaker in self.speakers:
             override = speaker.get("voice_model")
             if override:
@@ -213,9 +219,20 @@ class SpeakerProfile(ObjectModel):
                     profile_tts = await self.resolve_tts_config()
                 provider, model_name, config = profile_tts
 
-            voice_id = str(speaker.get("voice_id") or "")
+            # validate_speakers() accepts a present-but-empty voice_id, and an
+            # empty voice can't be attributed to any provider below, so it
+            # would otherwise slip through to audio generation.
+            voice_id = str(speaker.get("voice_id") or "").strip()
+            if not voice_id:
+                raise ValueError(
+                    f"Speaker '{speaker.get('name')}' in speaker profile "
+                    f"'{self.name}' has no voice. Pick one of the voices "
+                    f"{provider}/{model_name} provides in Settings -> Speaker "
+                    "Profiles."
+                )
+
             mismatch = await find_voice_mismatch(
-                provider, model_name, config, voice_id
+                provider, model_name, config, voice_id, cache=cache
             )
             if mismatch is None:
                 continue

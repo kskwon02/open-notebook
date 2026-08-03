@@ -41,13 +41,17 @@ Please create an outline based on this briefing. Your outline should consist of 
 7. This is a whole podcast so no need to reintroduce speakers or topics on each segment. Segments are just markers for us to know to change the topics, nothing else.
 8. Include an introduction segment at the beginning and a conclusion or wrap-up segment at the end.
 
-Return exactly one JSON object with a single root key "segments" whose value is a list of {{ num_segments }} entries. Each entry has exactly three keys, "name", "description" and "size". The line below is the SHAPE only - replace every angle-bracket description with real content:
+Return exactly one JSON object with a single root key "segments" whose value is a list of {{ num_segments }} entries. Each entry has exactly three keys, "name", "description" and "size". The line below shows the required structure, filled in with sample values - keep the structure and write your own segments from the briefing:
 
-{"segments": [{"name": "<the real title of this segment>", "description": "<what is discussed in this segment, including the key points and questions to cover>", "size": "short"}, {"name": "<the real title of the next segment>", "description": "<what is discussed in that segment, including the key points and questions to cover>", "size": "medium"}]}
+{"segments": [{"name": "Setting the scene", "description": "Introduce the subject and the questions this episode sets out to answer.", "size": "short"}, {"name": "Working through the detail", "description": "Take the main points from the briefing in turn, with the specifics that matter most.", "size": "medium"}]}
 
    - "size" must be exactly one of "short", "medium" or "long".
-   - Never emit placeholder or elided content: no "..." or "…", no "[like this]", no "TODO", no empty strings, no trailing commas.
+   - The sample values above show the structure only - write segments drawn from the briefing instead of reusing them.
+   - Never emit placeholder or elided content: no "..." or "…", no "[like this]", no "<like this>", no "TODO", no empty strings, no trailing commas.
    - Write out all {{ num_segments }} segments in full; never shorten or truncate the list.
+{% if language %}
+   - The sample values above are in English only to show the structure; every segment name and description you write must be in {{ language }}.
+{% endif %}
 
 Formatting instructions:
 {{ format_instructions}}
