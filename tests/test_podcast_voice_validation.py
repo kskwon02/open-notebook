@@ -236,10 +236,66 @@ class TestValidateVoices:
         mock_logger.warning.assert_not_called()
 
     @pytest.mark.asyncio
+    async def test_one_off_lookup_failure_does_not_disable_the_rest_of_the_pass(self):
+        """A timeout and an unknown provider both surface as None, so caching
+        the first failure would let one flaky request switch validation off for
+        every later speaker."""
+        from open_notebook.podcasts import voices as voices_module
+
+        real_lookup = voices_module.get_known_voice_ids
+        attempts = {"n": 0}
+
+        async def flaky(provider, model_name=None, config=None):
+            attempts["n"] += 1
+            if attempts["n"] == 1:
+                return None
+            return await real_lookup(provider, model_name, config)
+
+        profile = make_profile(
+            [{"name": "A", "voice_id": "echo"}, {"name": "B", "voice_id": "echo"}]
+        )
+        with patch.object(
+            SpeakerProfile, "resolve_tts_config", AsyncMock(return_value=GEMINI_TTS)
+        ):
+            with patch("open_notebook.podcasts.voices.get_known_voice_ids", flaky):
+                with pytest.raises(ValueError) as exc_info:
+                    await profile.validate_voices()
+
+        # Speaker A was skipped, but B's lookup succeeded and caught the voice.
+        assert "Speaker 'B'" in str(exc_info.value)
+
+    @pytest.mark.asyncio
+    async def test_a_dead_catalogue_is_not_retried_once_per_speaker(self):
+        """The retry above must stay bounded: an endpoint that is simply down
+        would otherwise cost CATALOGUE_TIMEOUT_SECONDS for every speaker."""
+        from open_notebook.podcasts.voices import MAX_CATALOGUE_ATTEMPTS
+
+        profile = make_profile(
+            [{"name": name, "voice_id": "voice-x"} for name in "ABCD"]
+        )
+        catalogue = AsyncMock(return_value=None)
+        with patch.object(
+            SpeakerProfile,
+            "resolve_tts_config",
+            AsyncMock(return_value=("elevenlabs", "eleven_turbo_v2", {})),
+        ):
+            with patch(
+                "open_notebook.podcasts.voices.get_known_voice_ids", catalogue
+            ):
+                await profile.validate_voices()
+
+        assert catalogue.await_count == MAX_CATALOGUE_ATTEMPTS
+
+    @pytest.mark.asyncio
     async def test_attribution_catalogues_are_not_re_enumerated_per_speaker(self):
         """Attributing an unknown voice enumerates the static catalogues; two
-        speakers with the same problem must not enumerate them twice."""
+        speakers with the same problem must not pay for them twice. A catalogue
+        that fails to resolve (Vertex without a project id) is the one thing
+        retried, and only up to MAX_CATALOGUE_ATTEMPTS."""
+        from collections import Counter
+
         from open_notebook.podcasts import voices as voices_module
+        from open_notebook.podcasts.voices import MAX_CATALOGUE_ATTEMPTS
 
         real_lookup = voices_module.get_known_voice_ids
         lookups = []
@@ -254,13 +310,15 @@ class TestValidateVoices:
         with patch.object(
             SpeakerProfile, "resolve_tts_config", AsyncMock(return_value=GEMINI_TTS)
         ):
-            with patch(
-                "open_notebook.podcasts.voices.get_known_voice_ids", spy
-            ):
+            with patch("open_notebook.podcasts.voices.get_known_voice_ids", spy):
                 await profile.validate_voices()
 
-        assert lookups
-        assert len(lookups) == len(set(lookups))
+        counts = Counter(lookups)
+        assert counts
+        # The resolved model's own catalogue succeeds, so it is fetched once for
+        # the whole profile no matter how many speakers need checking.
+        assert counts[(GEMINI_TTS[0], GEMINI_TTS[1])] == 1
+        assert max(counts.values()) <= MAX_CATALOGUE_ATTEMPTS
 
     @pytest.mark.asyncio
     async def test_unavailable_catalogue_never_blocks_generation(self):

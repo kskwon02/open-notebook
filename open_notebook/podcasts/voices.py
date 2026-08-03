@@ -38,10 +38,19 @@ from loguru import logger
 # ones can block, and a podcast run is not worth delaying for a pre-flight.
 CATALOGUE_TIMEOUT_SECONDS = 10.0
 
+# How often one validation pass will try a catalogue that keeps failing. Two
+# attempts survive a one-off timeout without letting a dead endpoint charge
+# CATALOGUE_TIMEOUT_SECONDS once per speaker (see VoiceCatalogueCache.get).
+MAX_CATALOGUE_ATTEMPTS = 2
+
 # Providers whose esperanto catalogue is a literal dict, so it can be
 # enumerated without credentials and without a network call. Used only to
 # attribute a voice to the provider it actually belongs to.
-STATIC_CATALOGUE_PROVIDERS = ("openai", "google", "vertex", "xai", "mistral")
+#
+# Mistral is deliberately absent: its available_voices paginates through
+# GET /audio/voices, so listing it here sent a request (and a 401) to a provider
+# the deployment may not even use, every time a voice couldn't be placed.
+STATIC_CATALOGUE_PROVIDERS = ("openai", "google", "vertex", "xai")
 
 # Any non-empty string satisfies the providers' constructor key check; the
 # catalogue is a literal dict, so no request is ever made with it.
@@ -142,17 +151,35 @@ class VoiceCatalogueCache:
     """
 
     def __init__(self) -> None:
-        self._catalogues: Dict[Tuple[str, Optional[str], str], Optional[Set[str]]] = {}
+        self._catalogues: Dict[Tuple[str, Optional[str], str], Set[str]] = {}
+        self._attempts: Dict[Tuple[str, Optional[str], str], int] = {}
 
     async def get(
         self, provider: str, model_name: Optional[str] = None, config: Optional[dict] = None
     ) -> Optional[Set[str]]:
+        """Return the catalogue, fetching it at most MAX_CATALOGUE_ATTEMPTS times.
+
+        Only successes are memoized. A failure is indistinguishable from an
+        absent catalogue here - get_known_voice_ids() returns None for a timeout
+        and for a provider esperanto doesn't know alike - so remembering the
+        first failure would silently disable validation for every later speaker
+        after one flaky request. Retrying without a bound would instead pay
+        CATALOGUE_TIMEOUT_SECONDS per speaker whenever the endpoint is simply
+        down, which is what this cache exists to avoid.
+        """
         key = (provider, model_name, config_fingerprint(config))
-        if key not in self._catalogues:
-            self._catalogues[key] = await get_known_voice_ids(
-                provider, model_name, config
-            )
-        return self._catalogues[key]
+        cached = self._catalogues.get(key)
+        if cached is not None:
+            return cached
+
+        if self._attempts.get(key, 0) >= MAX_CATALOGUE_ATTEMPTS:
+            return None
+        self._attempts[key] = self._attempts.get(key, 0) + 1
+
+        voice_ids = await get_known_voice_ids(provider, model_name, config)
+        if voice_ids:
+            self._catalogues[key] = voice_ids
+        return voice_ids
 
 
 async def find_voice_mismatch(
